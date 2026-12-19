@@ -1,0 +1,16 @@
+{
+  "note": "Selected by the author for this page. A selection is not an approval: publishing needs the person's own approval of the exact plan, in their own terminal.",
+  "approved": [
+    {
+      "file": "evidence/macro-recording.png",
+      "alt": "VS Code with the macro-recording mod: above, line 1 of a SQL query edited once by keyboard while the status bar shows Recording macro (5); below, after Macro: Play Repeatedly 8 times, all nine lines t",
+      "approved": true,
+      "size": 151007,
+      "sha256": "d8cbceb1a9ade8f29f66559a1b8ca8067c74d1aaa7579ed5f1749d4fda95fede",
+      "record": {
+        "content": "f3d6e4b68a860f84954d69107f948976ba2aa10e1e8a421be8fa594b13e93c71",
+        "date": "2026-12-19"
+      }
+    }
+  ]
+}

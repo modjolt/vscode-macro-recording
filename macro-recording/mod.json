@@ -1,0 +1,108 @@
+{
+  "apexMod": 2,
+  "minEngine": "0.1.0",
+  "madeWith": "0.4.0-rc.6",
+  "id": "macro-recording",
+  "title": "Macro recording in VS Code: record what you type and the keyboard shortcuts…",
+  "app": "microsoft/vscode",
+  "upstream": "https://github.com/microsoft/vscode",
+  "base": {
+    "ref": "1.151.0",
+    "sha": "b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97"
+  },
+  "requires": [],
+  "checks": [
+    {
+      "name": "record",
+      "run": "node \"$MODJOLT_CHECKS/macro-recording.mjs\" record",
+      "timeout": 300
+    },
+    {
+      "name": "repeat",
+      "run": "node \"$MODJOLT_CHECKS/macro-recording.mjs\" repeat",
+      "timeout": 300
+    },
+    {
+      "name": "stock-unchanged",
+      "run": "node \"$MODJOLT_CHECKS/macro-recording.mjs\" stock",
+      "timeout": 300
+    }
+  ],
+  "files": [
+    "src/vs/platform/keybinding/common/abstractKeybindingService.ts",
+    "src/vs/platform/keybinding/common/keybindingDispatch.ts",
+    "src/vs/workbench/contrib/macros/browser/macros.contribution.ts",
+    "src/vs/workbench/workbench.common.main.ts"
+  ],
+  "guards": [
+    "stock-unchanged"
+  ],
+  "evidence": {
+    "state": "verified",
+    "proven": [
+      "record",
+      "repeat"
+    ],
+    "guards": [
+      "stock-unchanged"
+    ],
+    "on": {
+      "version": "1.151.0",
+      "commit": "b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97",
+      "os": "darwin-arm64",
+      "osVersion": "27.3",
+      "node": "24.22.3",
+      "date": "2026-12-19"
+    },
+    "record": {
+      "status": "verified",
+      "state": "verified",
+      "ref": "1.151.0",
+      "commit": "b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97",
+      "content": "f3d6e4b68a860f84954d69107f948976ba2aa10e1e8a421be8fa594b13e93c71",
+      "refKind": "tag",
+      "env": {
+        "os": "darwin",
+        "arch": "arm64",
+        "where": "host",
+        "osVersion": "27.3"
+      },
+      "checks": [
+        {
+          "name": "record",
+          "role": "proof",
+          "result": "pass"
+        },
+        {
+          "name": "repeat",
+          "role": "proof",
+          "result": "pass"
+        },
+        {
+          "name": "stock-unchanged",
+          "role": "guard",
+          "result": "pass"
+        }
+      ],
+      "date": "2026-12-19",
+      "exact": true
+    }
+  },
+  "setup": {
+    "install": "mkdir -p .build/bin && corepack enable --install-directory .build/bin pnpm && PATH=\"$PWD/.build/bin:$PATH\" pnpm install --frozen-lockfile",
+    "test": "npm test",
+    "hints": [],
+    "build": "mkdir -p .build/bin && corepack enable --install-directory .build/bin pnpm && PATH=\"$PWD/.build/bin:$PATH\" node build/next/build-fast.ts"
+  },
+  "hash": "f3d6e4b68a860f84954d69107f948976ba2aa10e1e8a421be8fa594b13e93c71",
+  "listing": {
+    "description": "Macro recording in VS Code: record what you type and the keyboard shortcuts…, for microsoft/vscode 1.151.0. Community mod. Not reviewed by ModJolt. Runs on macOS. Linux not recorded.",
+    "topics": [
+      "vibe-modding",
+      "modjolt-mod",
+      "vscode-mod",
+      "vscode",
+      "javascript"
+    ]
+  }
+}

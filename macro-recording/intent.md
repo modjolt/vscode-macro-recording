@@ -1,0 +1,1 @@
+Macro recording in VS Code: record what you type and the keyboard shortcuts you press in the editor, stop, then play it back once or any number of times, like Emacs keyboard macros (microsoft/vscode#4490)

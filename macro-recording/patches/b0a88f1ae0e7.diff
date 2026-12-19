@@ -1,0 +1,338 @@
+diff --git a/src/vs/platform/keybinding/common/abstractKeybindingService.ts b/src/vs/platform/keybinding/common/abstractKeybindingService.ts
+index 90bad8d79c94375ff17a94a1164dccc7bf92d60c..7c5a31c03f2799853f01b283668f70d985904052 100644
+--- a/src/vs/platform/keybinding/common/abstractKeybindingService.ts
++++ b/src/vs/platform/keybinding/common/abstractKeybindingService.ts
+@@ -17,6 +17,7 @@ import * as nls from '../../../nls.js';
+ import { ICommandService } from '../../commands/common/commands.js';
+ import { IContext, IContextKeyService, IContextKeyServiceTarget } from '../../contextkey/common/contextkey.js';
+ import { IKeybindingService, IKeyboardEvent, KeybindingsSchemaContribution } from './keybinding.js';
++import { fireWillRunKeybindingCommand } from './keybindingDispatch.js';
+ import { ResolutionResult, KeybindingResolver, ResultKind, NoMatchingKb } from './keybindingResolver.js';
+ import { ResolvedKeybindingItem } from './resolvedKeybindingItem.js';
+ import { ILogService } from '../../log/common/log.js';
+@@ -439,6 +440,7 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
+ 					this._log(`+ Invoking command ${resolveResult.commandId}.`);
+ 					this._currentlyDispatchingCommandId = resolveResult.commandId;
+ 					try {
++						fireWillRunKeybindingCommand(resolveResult.commandId, resolveResult.commandArgs);
+ 						if (typeof resolveResult.commandArgs === 'undefined') {
+ 							this._commandService.executeCommand(resolveResult.commandId).then(undefined, err => this._notificationService.warn(err));
+ 						} else {
+diff --git a/src/vs/platform/keybinding/common/keybindingDispatch.ts b/src/vs/platform/keybinding/common/keybindingDispatch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9deb1b044fd8fbf197c0db22a762fea25bd06d7c
+--- /dev/null
++++ b/src/vs/platform/keybinding/common/keybindingDispatch.ts
+@@ -0,0 +1,23 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { Emitter, Event } from '../../../base/common/event.js';
++
++export interface IKeybindingCommandEvent {
++	readonly commandId: string;
++	readonly args: unknown;
++}
++
++const onWillRun = new Emitter<IKeybindingCommandEvent>();
++
++/**
++ * Fires just before a keyboard shortcut runs its command, with the command and its arguments
++ * as the shortcut gives them. Macro recording listens to it.
++ */
++export const onWillRunKeybindingCommand: Event<IKeybindingCommandEvent> = onWillRun.event;
++
++export function fireWillRunKeybindingCommand(commandId: string, args: unknown): void {
++	onWillRun.fire({ commandId, args });
++}
+diff --git a/src/vs/workbench/contrib/macros/browser/macros.contribution.ts b/src/vs/workbench/contrib/macros/browser/macros.contribution.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..08721df6e8e1e5ba6836a39fa9abd3201e0beff7
+--- /dev/null
++++ b/src/vs/workbench/contrib/macros/browser/macros.contribution.ts
+@@ -0,0 +1,269 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { toErrorMessage } from '../../../../base/common/errorMessage.js';
++import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
++import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
++import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
++import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
++// a mod ships its strings in English; registering the folder for translation (build/lib/i18n.resources.json) is for upstream
++// eslint-disable-next-line local/code-translation-remind
++import { localize, localize2 } from '../../../../nls.js';
++import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
++import { ICommandService } from '../../../../platform/commands/common/commands.js';
++import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
++import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
++import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
++import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
++import { onWillRunKeybindingCommand } from '../../../../platform/keybinding/common/keybindingDispatch.js';
++import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
++import { INotificationService } from '../../../../platform/notification/common/notification.js';
++import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
++import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
++
++/**
++ * Keyboard macros, as in Emacs: start recording, edit, stop, then play the same keys back.
++ *
++ * A macro is what reached the editor from the keyboard: the commands of the keyboard shortcuts
++ * pressed, with their arguments, and the text typed into an editor. Playing it runs the same
++ * commands and types the same text into the focused editor, in the same order.
++ */
++
++const START = 'workbench.action.macros.startRecording';
++const STOP = 'workbench.action.macros.stopRecording';
++const PLAY = 'workbench.action.macros.play';
++const PLAY_REPEATEDLY = 'workbench.action.macros.playRepeatedly';
++const OWN_COMMANDS = new Set([START, STOP, PLAY, PLAY_REPEATEDLY]);
++// shortcuts that type are recorded once, as the text that reached the editor
++const TYPING_COMMANDS = new Set(['type', 'default:type']);
++const MAX_TIMES = 10000;
++
++const MacroRecording = new RawContextKey<boolean>('macroRecording', false, localize('macroRecording', "Whether a keyboard macro is being recorded"));
++
++type MacroStep =
++	| { readonly kind: 'command'; readonly id: string; readonly args: unknown }
++	| { readonly kind: 'type'; text: string };
++
++interface IMacroService {
++	readonly _serviceBrand: undefined;
++	start(): void;
++	stop(): void;
++	play(times: number): Promise<void>;
++}
++
++const IMacroService = createDecorator<IMacroService>('macroService');
++
++class MacroService extends Disposable implements IMacroService {
++
++	declare readonly _serviceBrand: undefined;
++
++	private macro: readonly MacroStep[] = [];
++	private recording: MacroStep[] | undefined;
++	private playing = false;
++
++	private readonly recordingListeners = this._register(new DisposableStore());
++	private readonly statusEntry = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
++	private readonly recordingKey: IContextKey<boolean>;
++
++	constructor(
++		@ICommandService private readonly commandService: ICommandService,
++		@ICodeEditorService private readonly codeEditorService: ICodeEditorService,
++		@IContextKeyService contextKeyService: IContextKeyService,
++		@IKeybindingService private readonly keybindingService: IKeybindingService,
++		@INotificationService private readonly notificationService: INotificationService,
++		@IStatusbarService private readonly statusbarService: IStatusbarService,
++	) {
++		super();
++		this.recordingKey = MacroRecording.bindTo(contextKeyService);
++	}
++
++	start(): void {
++		if (this.recording || this.playing) {
++			return;
++		}
++		const steps: MacroStep[] = [];
++		this.recording = steps;
++		this.recordingKey.set(true);
++
++		this.recordingListeners.add(onWillRunKeybindingCommand(e => {
++			if (OWN_COMMANDS.has(e.commandId) || TYPING_COMMANDS.has(e.commandId)) {
++				return;
++			}
++			steps.push({ kind: 'command', id: e.commandId, args: e.args });
++			this.updateStatus();
++		}));
++		const listen = (editor: ICodeEditor) => this.recordingListeners.add(editor.onDidType(text => {
++			const last = steps.at(-1);
++			if (last?.kind === 'type') {
++				last.text += text;
++			} else {
++				steps.push({ kind: 'type', text });
++			}
++			this.updateStatus();
++		}));
++		this.codeEditorService.listCodeEditors().forEach(listen);
++		this.recordingListeners.add(this.codeEditorService.onCodeEditorAdd(listen));
++		this.updateStatus();
++	}
++
++	stop(): void {
++		const steps = this.recording;
++		if (!steps) {
++			return;
++		}
++		this.recording = undefined;
++		this.recordingListeners.clear();
++		this.recordingKey.set(false);
++		// an empty recording keeps the macro there was
++		if (steps.length) {
++			this.macro = steps;
++		}
++		this.updateStatus();
++	}
++
++	async play(times: number): Promise<void> {
++		// as in Emacs: playing while recording ends the recording, then plays it
++		this.stop();
++		if (this.playing) {
++			return;
++		}
++		const macro = this.macro;
++		if (!macro.length) {
++			this.notificationService.info(localize('macro.none', "No macro recorded yet. Start recording with {0}, make your edit, then stop with the same keys.", this.keyLabel(START)));
++			return;
++		}
++		this.playing = true;
++		let step = 0;
++		try {
++			(this.codeEditorService.getFocusedCodeEditor() ?? this.codeEditorService.getActiveCodeEditor())?.focus();
++			for (let i = 0; i < times; i++) {
++				for (const s of macro) {
++					step++;
++					if (s.kind === 'type') {
++						await this.commandService.executeCommand('type', { text: s.text });
++					} else if (s.args === undefined) {
++						await this.commandService.executeCommand(s.id);
++					} else {
++						await this.commandService.executeCommand(s.id, s.args);
++					}
++				}
++			}
++		} catch (err) {
++			this.notificationService.error(localize('macro.failed', "The macro stopped at step {0}: {1}", step, toErrorMessage(err)));
++		} finally {
++			this.playing = false;
++		}
++	}
++
++	private keyLabel(commandId: string): string {
++		return this.keybindingService.lookupKeybinding(commandId)?.getLabel() ?? localize('macro.palette', "the command palette");
++	}
++
++	private updateStatus(): void {
++		const name = localize('macro.name', "Keyboard Macro");
++		let entry: IStatusbarEntry | undefined;
++		if (this.recording) {
++			const n = this.recording.length;
++			entry = {
++				name,
++				text: `$(record) ${localize('macro.recordingText', "Recording macro ({0})", n)}`,
++				ariaLabel: n === 1 ? localize('macro.recordingAria1', "Recording macro, 1 step. Select to stop.") : localize('macro.recordingAria', "Recording macro, {0} steps. Select to stop.", n),
++				tooltip: localize('macro.recordingTooltip', "Recording what you type and the shortcuts you press. Select this or press {0} to stop.", this.keyLabel(STOP)),
++				command: STOP,
++				kind: 'error',
++			};
++		} else if (this.macro.length) {
++			const n = this.macro.length;
++			entry = {
++				name,
++				text: `$(play) ${localize('macro.playText', "Macro ({0})", n)}`,
++				ariaLabel: n === 1 ? localize('macro.playAria1', "Play macro, 1 step") : localize('macro.playAria', "Play macro, {0} steps", n),
++				tooltip: localize('macro.playTooltip', "Play the recorded macro. Shortcut: {0}. To play it several times: Macro: Play Repeatedly...", this.keyLabel(PLAY)),
++				command: PLAY,
++			};
++		}
++		if (!entry) {
++			this.statusEntry.clear();
++		} else if (this.statusEntry.value) {
++			this.statusEntry.value.update(entry);
++		} else {
++			this.statusEntry.value = this.statusbarService.addEntry(entry, 'status.macro', StatusbarAlignment.LEFT, -100);
++		}
++	}
++}
++
++registerSingleton(IMacroService, MacroService, InstantiationType.Delayed);
++
++const category = localize2('macro.category', "Macro");
++const RECORD_KEY = KeyMod.CtrlCmd | KeyMod.Shift | KeyMod.Alt | KeyCode.KeyR;
++
++registerAction2(class extends Action2 {
++	constructor() {
++		super({
++			id: START,
++			title: localize2('macro.start', "Start Recording"),
++			category,
++			f1: true,
++			precondition: MacroRecording.negate(),
++			keybinding: { weight: KeybindingWeight.WorkbenchContrib, primary: RECORD_KEY, when: MacroRecording.negate() },
++		});
++	}
++	run(accessor: ServicesAccessor): void {
++		accessor.get(IMacroService).start();
++	}
++});
++
++registerAction2(class extends Action2 {
++	constructor() {
++		super({
++			id: STOP,
++			title: localize2('macro.stop', "Stop Recording"),
++			category,
++			f1: true,
++			precondition: MacroRecording,
++			keybinding: { weight: KeybindingWeight.WorkbenchContrib, primary: RECORD_KEY, when: MacroRecording },
++		});
++	}
++	run(accessor: ServicesAccessor): void {
++		accessor.get(IMacroService).stop();
++	}
++});
++
++registerAction2(class extends Action2 {
++	constructor() {
++		super({
++			id: PLAY,
++			title: localize2('macro.play', "Play"),
++			category,
++			f1: true,
++			keybinding: { weight: KeybindingWeight.WorkbenchContrib, primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyMod.Alt | KeyCode.KeyP },
++		});
++	}
++	run(accessor: ServicesAccessor): Promise<void> {
++		return accessor.get(IMacroService).play(1);
++	}
++});
++
++registerAction2(class extends Action2 {
++	constructor() {
++		super({
++			id: PLAY_REPEATEDLY,
++			title: localize2('macro.playRepeatedly', "Play Repeatedly..."),
++			category,
++			f1: true,
++		});
++	}
++	async run(accessor: ServicesAccessor): Promise<void> {
++		const macros = accessor.get(IMacroService);
++		const value = await accessor.get(IQuickInputService).input({
++			prompt: localize('macro.times', "How many times should the macro play?"),
++			value: '2',
++			validateInput: async v => /^\s*\d+\s*$/.test(v) && Number(v) >= 1 && Number(v) <= MAX_TIMES ? undefined : localize('macro.timesInvalid', "A whole number from 1 to {0}", MAX_TIMES),
++		});
++		if (value !== undefined) {
++			await macros.play(Number(value));
++		}
++	}
++});
+diff --git a/src/vs/workbench/workbench.common.main.ts b/src/vs/workbench/workbench.common.main.ts
+index 9eaae1fd87ba0a028c39bc5007ea6fa8f53def79..60a7926c13c30a38db012a0cd08240a95a371084 100644
+--- a/src/vs/workbench/workbench.common.main.ts
++++ b/src/vs/workbench/workbench.common.main.ts
+@@ -385,6 +385,9 @@ import './contrib/remote/browser/remote.contribution.js';
+ // Emmet
+ import './contrib/emmet/browser/emmet.contribution.js';
+ 
++// Macros
++import './contrib/macros/browser/macros.contribution.js';
++
+ // CodeEditor Contributions
+ import './contrib/codeEditor/browser/codeEditor.contribution.js';
+ 
